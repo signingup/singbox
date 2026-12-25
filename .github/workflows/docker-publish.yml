@@ -99,7 +99,7 @@ jobs:
         run: echo "${TAGS}" | xargs -I {} cosign sign --yes {}@${DIGEST}
         
        # Extract sing-box binary from the published image and upload to GitHub Releases
-       - name: Extract and upload sing-box binary
+      - name: Extract and upload sing-box binary
         if: ${{ github.event_name != 'pull_request' }}
         env:
            TAGS: ${{ steps.meta.outputs.tags }}
