@@ -98,40 +98,40 @@ jobs:
         # against the sigstore community Fulcio instance.
         run: echo "${TAGS}" | xargs -I {} cosign sign --yes {}@${DIGEST}
         
-       # Extract sing-box binary from the published image and upload to GitHub Releases
+      # Extract sing-box binary from the published image and upload to GitHub Releases
       - name: Extract and upload sing-box binary
         if: ${{ github.event_name != 'pull_request' }}
         env:
-           TAGS: ${{ steps.meta.outputs.tags }}
-           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-           REF_TYPE: ${{ github.ref_type }}
-           REF_NAME: ${{ github.ref_name }}
-           COMMIT_SHA: ${{ github.sha }}
-         run: |
-           IMAGE=$(echo "${TAGS}" | head -n 1)
-           docker pull "${IMAGE}"
-           cid=$(docker create "${IMAGE}")
-           for p in /usr/local/bin/sing-box /usr/bin/sing-box /sing-box /app/sing-box; do
-             if docker cp -L "${cid}:${p}" ./sing-box 2>/dev/null; then
-               echo "Extracted sing-box from ${p}"
-               break
-             fi
-           done
-           docker rm -f "${cid}" >/dev/null
-           test -f ./sing-box || { echo "Error: sing-box binary not found in image"; exit 1; }
-           chmod +x ./sing-box
+          TAGS: ${{ steps.meta.outputs.tags }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          IMAGE=$(echo "${TAGS}" | head -n 1)
+          docker pull "${IMAGE}"
+          cid=$(docker create "${IMAGE}")
+          for p in /usr/local/bin/sing-box /usr/bin/sing-box /sing-box /app/sing-box; do
+            if docker cp -L "${cid}:${p}" ./sing-box 2>/dev/null; then
+              echo "Extracted sing-box from ${p}"
+              break
+            fi
+          done
+          docker rm -f "${cid}" >/dev/null
+          test -f ./sing-box || { echo "Error: sing-box binary not found in image"; exit 1; }
+          chmod +x ./sing-box
  
-           if [ "${REF_TYPE}" = "tag" ]; then
-             RELEASE_TAG="${REF_NAME}"
-           else
-             RELEASE_TAG="latest"
-           fi
+          if [ "${REF_TYPE}" = "tag" ]; then
+            RELEASE_TAG="${REF_NAME}"
+          else
+            RELEASE_TAG="latest"
+          fi
  
-           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-             gh release upload "${RELEASE_TAG}" ./sing-box --clobber
-           else
-             gh release create "${RELEASE_TAG}" ./sing-box \
-               --target "${COMMIT_SHA}" \
-               --title "${RELEASE_TAG}" \
-               --notes "Automated sing-box binary build from ${COMMIT_SHA:0:7}"
-           fi
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" ./sing-box --clobber
+          else
+            gh release create "${RELEASE_TAG}" ./sing-box \
+              --target "${COMMIT_SHA}" \
+              --title "${RELEASE_TAG}" \
+              --notes "Automated sing-box binary build from ${COMMIT_SHA:0:7}"
+          fi
