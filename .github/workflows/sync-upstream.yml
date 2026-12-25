@@ -1,0 +1,148 @@
+name: Sync upstream sing-box
+
+on:
+  schedule:
+    # 每 6 小时检查一次（UTC 时间，可按需修改）
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream-sing-box
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: https://github.com/SagerNet/sing-box.git
+  DOCKERFILE_PATH: Dockerfile
+  # true: 跟踪 alpha/beta/rc 预发布版（匹配你当前的 v1.15.0-beta.6）
+  # false: 仅跟踪正式版（vX.Y.Z）
+  INCLUDE_PRERELEASE: "true"
+  # 对应你原有 workflow 文件顶部的 name: Docker
+  BUILD_WORKFLOW: Docker
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check upstream tag and update Dockerfile
+        id: check
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          upstream_repo = os.environ["UPSTREAM_REPO"]
+          dockerfile_path = os.environ["DOCKERFILE_PATH"]
+          include_pre = os.environ.get("INCLUDE_PRERELEASE", "true").lower() == "true"
+
+          out = subprocess.check_output(
+              ["git", "ls-remote", "--tags", "--refs", upstream_repo],
+              text=True,
+          )
+
+          tag_re = re.compile(
+              r"^v(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+(?:\.\d+)?))?$"
+          )
+          pre_rank = {"alpha": 0, "beta": 1, "rc": 2}
+
+          def parse_tag(tag):
+              m = tag_re.match(tag)
+              if not m:
+                  return None
+              major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+              pre_type, pre_num = m.group(4), m.group(5)
+              if pre_type is not None:
+                  if not include_pre:
+                      return None
+                  nums = tuple(int(x) for x in pre_num.split("."))
+                  return (major, minor, patch, 0, pre_rank[pre_type], nums)
+              return (major, minor, patch, 1, 99, ())
+
+          candidates = []
+          for line in out.splitlines():
+              parts = line.split("\t", 1)
+              if len(parts) != 2 or not parts[1].startswith("refs/tags/"):
+                  continue
+              tag = parts[1].removeprefix("refs/tags/")
+              key = parse_tag(tag)
+              if key is not None:
+                  candidates.append((key, tag))
+
+          if not candidates:
+              print("ERROR: No matching upstream tags found.", file=sys.stderr)
+              sys.exit(1)
+
+          latest_key, latest_tag = max(candidates, key=lambda item: item[0])
+          print(f"Latest upstream tag: {latest_tag}")
+
+          with open(dockerfile_path, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          checkout_re = re.compile(
+              r"(git\s+checkout\s+)(v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+(?:\.\d+)?)?)(?=\s|$|&&|;|\\)"
+          )
+          matches = list(checkout_re.finditer(content))
+          if len(matches) != 1:
+              print(
+                  f"ERROR: Expected 1 matching 'git checkout v...' in {dockerfile_path}, found {len(matches)}.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          current_tag = matches[0].group(2)
+          print(f"Current Dockerfile tag: {current_tag}")
+
+          def set_outputs(updated, old="", new=""):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out_f:
+                  out_f.write(f"updated={updated}\n")
+                  if old:
+                      out_f.write(f"old_tag={old}\n")
+                  if new:
+                      out_f.write(f"new_tag={new}\n")
+
+          if current_tag == latest_tag:
+              print("Already up to date.")
+              set_outputs("false")
+              sys.exit(0)
+
+          current_key = parse_tag(current_tag)
+          if current_key is not None and latest_key < current_key:
+              print(f"Current tag {current_tag} is newer than {latest_tag}; skipping.")
+              set_outputs("false")
+              sys.exit(0)
+
+          new_content = checkout_re.sub(rf"\g<1>{latest_tag}", content, count=1)
+          with open(dockerfile_path, "w", encoding="utf-8") as f:
+              f.write(new_content)
+
+          print(f"Updated {dockerfile_path}: {current_tag} -> {latest_tag}")
+          set_outputs("true", current_tag, latest_tag)
+          PY
+
+      - name: Commit, push, and trigger Docker workflow
+        if: steps.check.outputs.updated == 'true'
+        env:
+          OLD_TAG: ${{ steps.check.outputs.old_tag }}
+          NEW_TAG: ${{ steps.check.outputs.new_tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${DOCKERFILE_PATH}"
+          git commit -m "chore: bump sing-box ${OLD_TAG} -> ${NEW_TAG}"
+          git push origin main
+
+          # GITHUB_TOKEN 的 push 不会触发其他 push workflow，
+          # 通过 workflow_dispatch 显式触发已有构建。
+          gh workflow run "${BUILD_WORKFLOW}" --repo "${REPO}" --ref main
